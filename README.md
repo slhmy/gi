@@ -79,6 +79,8 @@ For an in-memory session, call `a.Subscribe(onEvent)` to receive events. Use `a.
 
 A `StreamFunc` receives a snapshot of the request for one turn. It can call `update(gi.Update{...})` with a delta and the current assistant message, then return the final message or an error. An adapter can also return the final message directly. Each run takes an explicit adapter, so one service can use different models and credentials across sessions. The host chooses the provider SDK, credential management, and model catalog.
 
+For DeepSeek, import `github.com/slhmy/gi/provider/deepseek`, set `DEEPSEEK_API_KEY`, and use `gi.Config{Stream: deepseek.Client{}.Stream}`. The optional provider module requires Go 1.26. It includes a runnable order lookup example. [DeepSeek setup and example](provider/README.md)
+
 For an existing Pi streaming proxy, set `Config.Stream` to `proxy.Client{Endpoint: proxyURL + "/api/stream", Token: getProxyToken}.Stream`. Supply the full model descriptor in `Model.Definition` if the proxy needs it. The client handles text, thinking, tool argument deltas, signatures, usage, and stop reasons. `Update.Delta` carries raw argument fragments. `Block.Arguments` contains complete arguments once they can be parsed, and `toolcall_end` supplies the final values. The proxy uses its own bearer token.
 
 ## Tests
