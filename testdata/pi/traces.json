@@ -1,0 +1,168 @@
+{
+  "parallel": {
+    "events": [
+      "agent_start",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "tool_execution_start A",
+      "tool_execution_start B",
+      "tool_execution_end B ok",
+      "tool_execution_end A ok",
+      "message_start toolResult/A",
+      "message_end toolResult/A",
+      "message_start toolResult/B",
+      "message_end toolResult/B",
+      "turn_end assistant",
+      "turn_start",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "agent_end"
+    ],
+    "requests": [
+      "system,user",
+      "system,user,assistant,toolResult/A,toolResult/B"
+    ],
+    "history": [
+      "system",
+      "user",
+      "assistant",
+      "toolResult/A",
+      "toolResult/B",
+      "assistant"
+    ]
+  },
+  "sequential": {
+    "events": [
+      "agent_start",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "tool_execution_start A",
+      "tool_execution_end A ok",
+      "message_start toolResult/A",
+      "message_end toolResult/A",
+      "tool_execution_start B",
+      "tool_execution_end B ok",
+      "message_start toolResult/B",
+      "message_end toolResult/B",
+      "turn_end assistant",
+      "turn_start",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "agent_end"
+    ],
+    "requests": [
+      "system,user",
+      "system,user,assistant,toolResult/A,toolResult/B"
+    ],
+    "history": [
+      "system",
+      "user",
+      "assistant",
+      "toolResult/A",
+      "toolResult/B",
+      "assistant"
+    ]
+  },
+  "terminate": {
+    "events": [
+      "agent_start",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "tool_execution_start A",
+      "tool_execution_end A ok",
+      "message_start toolResult/A",
+      "message_end toolResult/A",
+      "turn_end assistant",
+      "agent_end"
+    ],
+    "requests": [
+      "system,user"
+    ],
+    "history": [
+      "system",
+      "user",
+      "assistant",
+      "toolResult/A"
+    ]
+  },
+  "length": {
+    "events": [
+      "agent_start",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "tool_execution_start A",
+      "tool_execution_end A error",
+      "message_start toolResult/A",
+      "message_end toolResult/A",
+      "turn_end assistant",
+      "turn_start",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "agent_end"
+    ],
+    "requests": [
+      "system,user",
+      "system,user,assistant,toolResult/A"
+    ],
+    "history": [
+      "system",
+      "user",
+      "assistant",
+      "toolResult/A",
+      "assistant"
+    ]
+  },
+  "steering": {
+    "events": [
+      "agent_start",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "turn_start",
+      "message_start user",
+      "message_end user",
+      "message_start assistant",
+      "message_end assistant",
+      "turn_end assistant",
+      "agent_end"
+    ],
+    "requests": [
+      "system,user",
+      "system,user,assistant,user",
+      "system,user,assistant,user,assistant,user"
+    ],
+    "history": [
+      "system",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]
+  }
+}
