@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 
-	"gi"
+	"github.com/slhmy/gi"
 )
 
 // A support service supplies its existing order lookup and its model adapter.

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Queues lets stateless runs poll host-owned queues at Pi's turn boundaries.
+// Queues supplies steering input before model turns and follow-up input when the loop would stop.
 // Each poll returns one batch and consumes it. Either function may be nil.
 type Queues struct{ Steering, FollowUp func() []Message }
 

@@ -15,7 +15,7 @@ type Section struct {
 	Text *string
 }
 
-// Sections preserves declaration order when encoding Pi's JSON object.
+// Sections preserves declaration order when encoding named prompt sections as JSON.
 type Sections []Section
 
 func (s Sections) clone() Sections {

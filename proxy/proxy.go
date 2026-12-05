@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"gi"
+	"github.com/slhmy/gi"
 )
 
 // Client can be shared by concurrent sessions. Endpoint is the full URL,
