@@ -66,7 +66,7 @@ func TestProxyToolTurn(t *testing.T) {
 			if last.Role != gi.ToolResultRole || last.ToolCallID != "c" || last.Content[0].Text != "found" {
 				t.Errorf("bad history %#v", last)
 			}
-			io.WriteString(w, "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\ndata: {\"type\":\"text_delta\",\ndata: \"contentIndex\":0,\"delta\":\"好\"}\n\ndata: {\"type\":\"text_end\",\"contentIndex\":0}\n\ndata: {\"type\":\"done\",\"reason\":\"stop\",\"providerThinkingLevel\":\"high\"}")
+			io.WriteString(w, "data: {\"type\":\"text_start\",\"contentIndex\":0}\n\ndata: {\"type\":\"text_delta\",\ndata: \"contentIndex\":0,\"delta\":\"Shipped ✓\"}\n\ndata: {\"type\":\"text_end\",\"contentIndex\":0}\n\ndata: {\"type\":\"done\",\"reason\":\"stop\",\"providerThinkingLevel\":\"high\"}")
 		}
 	}))
 	defer server.Close()
@@ -85,7 +85,7 @@ func TestProxyToolTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 5 || messages[2].Content[1].Namespace != "ns" || messages[2].Content[0].ThinkingSignature != "sig" || messages[4].Content[0].Text != "好" || messages[4].ProviderThinkingLevel != "high" {
+	if len(messages) != 5 || messages[2].Content[1].Namespace != "ns" || messages[2].Content[0].ThinkingSignature != "sig" || messages[4].Content[0].Text != "Shipped ✓" || messages[4].ProviderThinkingLevel != "high" {
 		t.Fatal(messages)
 	}
 }
