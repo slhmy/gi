@@ -2,6 +2,14 @@
 
 Gi is a Go library for building applications that use models and tools. Supply a model adapter and a set of Go functions as tools. Gi streams the model's response, executes the tools it requests, and feeds their results into the next turn. Your application owns the user interface and chooses where conversation history lives.
 
+Gi is inspired by [Pi](https://github.com/earendil-works/pi) and it does follow almost the same philosophy because Pi is in a great shape and it's a great reference for every agentic application.
+
+## Why Gi
+
+Currently most of the agent loop is implemented in Node.js, it's making sense since everyone has a Node.js server and most of the harness things are written in Node.js. While on the other hand, if we just think about the core loop, every language can do that, and I see huge potential in Go for building agentic applications (both in server and command line).
+
+In 2026, client side agents are over-digged that took a lot of attention and leave other kind of agents unnoticed. But actually, with the core loop, agents can be everywhere(in server, workflows etc.), in this point of view, I think Go is a great language for building agentic applications.
+
 ## Install and try it
 
 From a Go module using Go 1.22 or later, install Gi and run the order lookup example.
