@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"gi"
-	"gi/proxy"
+	"github.com/slhmy/gi"
+	"github.com/slhmy/gi/proxy"
 )
 
 func TestProxyToolTurn(t *testing.T) {

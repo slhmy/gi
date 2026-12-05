@@ -1,4 +1,4 @@
-module gi
+module github.com/slhmy/gi
 
 go 1.22
 

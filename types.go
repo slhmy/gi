@@ -1,5 +1,7 @@
-// Package gi runs conversational model turns and tools. An Agent owns one
-// conversation. RunLoop and ContinueLoop work with caller-owned transcripts.
+// Package gi runs model and tool calls inside a Go application. The host
+// supplies a model adapter and tools and can subscribe to streaming events.
+// An Agent owns one conversation. RunLoop and ContinueLoop use caller-owned
+// transcripts, so the host can load and save history between runs.
 package gi
 
 import (
@@ -113,8 +115,8 @@ func cloneMessages(src []Message) []Message {
 	return dst
 }
 
-// Model identifies the provider/model pair. Definition can carry the full Pi
-// model descriptor when a proxy needs pricing, capabilities or baseUrl.
+// Model identifies the provider/model pair. Definition can carry the full model
+// descriptor for adapters that need capabilities, pricing, or a base URL.
 type Model struct {
 	ID         string
 	Provider   string
