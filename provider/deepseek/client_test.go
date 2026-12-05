@@ -20,7 +20,7 @@ import (
 
 func endpoint(t *testing.T, handler http.HandlerFunc) deepseek.Client {
 	t.Helper()
-	s := httptest.NewServer(handler)
+	s := httptest.NewTLSServer(handler)
 	t.Cleanup(s.Close)
 	return deepseek.Client{APIKey: "client-key", BaseURL: s.URL, HTTPClient: s.Client()}
 }
@@ -67,12 +67,15 @@ type wireRequest struct {
 
 func TestRunLoopWithDeepSeek(t *testing.T) {
 	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Private-Tenant: another-provider")
+	t.Setenv("OPENAI_ORG_ID", "another-org")
+	t.Setenv("OPENAI_PROJECT_ID", "another-project")
 	var turns atomic.Int32
 	requests := make(chan wireRequest, 2)
 	client := endpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		turn := turns.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" ||
-			r.Header.Get("Authorization") != fmt.Sprintf("Bearer key-%d", turn) || r.Header.Get("X-Private-Tenant") != "" {
+		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" || r.Header.Get("Accept") != "text/event-stream" ||
+			r.Header.Get("Authorization") != fmt.Sprintf("Bearer key-%d", turn) || r.Header.Get("X-Private-Tenant") != "" ||
+			r.Header.Get("OpenAI-Organization") != "" || r.Header.Get("OpenAI-Project") != "" {
 			t.Errorf("incorrect endpoint, method or credential on turn %d", turn)
 		}
 		var req wireRequest
@@ -291,5 +294,53 @@ func TestCredentialsAndAPIErrors(t *testing.T) {
 	_, err = client.Stream(t.Context(), gi.Request{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "DEEPSEEK_API_KEY") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestReasoningAndTextInSameChunk(t *testing.T) {
+	client := endpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk(w, `{"reasoning_content":""}`, "null")
+		chunk(w, `{"reasoning_content":"done","content":"answer"}`, "null")
+		chunk(w, `{"reasoning_content":null}`, `"stop"`)
+	})
+	var events []string
+	m, err := client.Stream(t.Context(), gi.Request{}, func(u gi.Update) { events = append(events, u.Type) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start", "thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_end"}
+	if !slices.Equal(events, want) || len(m.Content) != 2 || m.Content[0].Thinking != "done" || m.Content[1].Text != "answer" {
+		t.Fatalf("events=%v content=%+v", events, m.Content)
+	}
+}
+
+func TestInvalidToolIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deltas []string
+	}{
+		{"missing index", []string{`{"tool_calls":[{"id":"a","function":{"name":"lookup","arguments":"{}"}}]}`}},
+		{"missing earlier call", []string{callDelta(1, "b", "lookup", "{}")}},
+		{"conflicting IDs", []string{callDelta(0, "a", "lookup", "{"), callDelta(0, "b", "", "}")}},
+		{"duplicate ID", []string{callDelta(0, "a", "lookup", "{}"), callDelta(1, "a", "lookup", "{}")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := endpoint(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, delta := range tc.deltas {
+					chunk(w, delta, "null")
+				}
+				chunk(w, "{}", `"tool_calls"`)
+			})
+			m, err := client.Stream(t.Context(), gi.Request{}, func(u gi.Update) {
+				if u.Type == "toolcall_end" {
+					t.Error("completed malformed call")
+				}
+			})
+			if err == nil || m.StopReason == gi.ToolUse {
+				t.Fatalf("message=%+v err=%v", m, err)
+			}
+		})
 	}
 }

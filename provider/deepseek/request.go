@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/openaicompat"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/shared"
 	"github.com/slhmy/gi"
 )
 
-func prepare(r gi.Request) (fantasy.Call, error) {
-	var call fantasy.Call
+func prepare(r gi.Request) (openai.ChatCompletionNewParams, error) {
+	call := openai.ChatCompletionNewParams{StreamOptions: openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}}
 	if len(r.Options) > 0 {
 		var options struct {
 			MaxTokens *int64 `json:"max_tokens"`
@@ -27,10 +27,12 @@ func prepare(r gi.Request) (fantasy.Call, error) {
 		if err := dec.Decode(&options); err != nil {
 			return call, fmt.Errorf("deepseek: invalid options: %w", err)
 		}
-		if options.MaxTokens != nil && *options.MaxTokens < 1 {
-			return call, errors.New("deepseek: max_tokens must be positive")
+		if options.MaxTokens != nil {
+			if *options.MaxTokens < 1 {
+				return call, errors.New("deepseek: max_tokens must be positive")
+			}
+			call.MaxTokens = openai.Int(*options.MaxTokens)
 		}
-		call.MaxOutputTokens = options.MaxTokens
 	}
 	extra := map[string]any{}
 	switch r.ThinkingLevel {
@@ -43,7 +45,7 @@ func prepare(r gi.Request) (fantasy.Call, error) {
 	default:
 		return call, fmt.Errorf("deepseek: unsupported thinking level %q", r.ThinkingLevel)
 	}
-	call.ProviderOptions = openaicompat.NewProviderOptions(&openaicompat.ProviderOptions{ExtraBody: extra})
+	call.SetExtraFields(extra)
 
 	// PrepareRequest can replace the executable tool set for just this turn.
 	for _, spec := range r.Tools.Specs() {
@@ -53,7 +55,9 @@ func prepare(r gi.Request) (fantasy.Call, error) {
 		if err := d.Decode(&schema); err != nil || schema == nil {
 			return call, fmt.Errorf("deepseek: tool %q requires a JSON Schema object", spec.Name)
 		}
-		call.Tools = append(call.Tools, fantasy.FunctionTool{Name: spec.Name, Description: spec.Description, InputSchema: schema})
+		call.Tools = append(call.Tools, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name: spec.Name, Description: openai.String(spec.Description), Parameters: schema, Strict: openai.Bool(false),
+		}))
 	}
 	if base := gi.SystemBaseline(r.Messages); base != nil {
 		var parts []string
@@ -66,8 +70,7 @@ func prepare(r gi.Request) (fantasy.Call, error) {
 			}
 		}
 		if len(parts) > 0 {
-			call.Prompt = append(call.Prompt, fantasy.Message{Role: fantasy.MessageRoleSystem,
-				Content: []fantasy.MessagePart{fantasy.TextPart{Text: strings.Join(parts, "\n\n")}}})
+			call.Messages = append(call.Messages, openai.SystemMessage(strings.Join(parts, "\n\n")))
 		}
 	}
 	for i, m := range r.Messages {
@@ -78,7 +81,9 @@ func prepare(r gi.Request) (fantasy.Call, error) {
 		if err != nil {
 			return call, fmt.Errorf("deepseek: message %d: %w", i, err)
 		}
-		call.Prompt = append(call.Prompt, msg)
+		if msg.OfUser != nil || msg.OfAssistant != nil || msg.OfTool != nil {
+			call.Messages = append(call.Messages, msg)
+		}
 	}
 	return call, nil
 }
@@ -96,64 +101,96 @@ func effectiveEffort(level string) string {
 	}
 }
 
-func convertMessage(m gi.Message) (fantasy.Message, error) {
-	msg := fantasy.Message{Role: fantasy.MessageRole(m.Role)}
-	if m.Role == gi.ToolResultRole {
+func convertMessage(m gi.Message) (openai.ChatCompletionMessageParamUnion, error) {
+	var empty openai.ChatCompletionMessageParamUnion
+	switch m.Role {
+	case gi.User:
+		if len(m.Content) == 1 && m.Content[0].Type == "text" {
+			return openai.UserMessage(m.Content[0].Text), nil
+		}
+		var parts []openai.ChatCompletionContentPartUnionParam
+		for _, b := range m.Content {
+			switch b.Type {
+			case "text":
+				parts = append(parts, openai.TextContentPart(b.Text))
+			case "image":
+				switch b.MIMEType {
+				case "image/jpeg", "image/png", "image/gif", "image/webp":
+				default:
+					return empty, fmt.Errorf("unsupported image type %q", b.MIMEType)
+				}
+				data, err := base64.StdEncoding.DecodeString(b.Data)
+				if err != nil {
+					return empty, fmt.Errorf("invalid base64 image: %w", err)
+				}
+				url := "data:" + b.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(data)
+				parts = append(parts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{URL: url}))
+			default:
+				return empty, fmt.Errorf("user message contains unsupported block %q", b.Type)
+			}
+		}
+		if len(parts) == 0 {
+			return empty, nil
+		}
+		return openai.UserMessage(parts), nil
+	case gi.ToolResultRole:
 		var parts []string
 		for _, b := range m.Content {
 			if b.Type != "text" {
-				return msg, fmt.Errorf("tool result %q contains unsupported block %q", m.ToolCallID, b.Type)
+				return empty, fmt.Errorf("tool result %q contains unsupported block %q", m.ToolCallID, b.Type)
 			}
 			parts = append(parts, b.Text)
 		}
-		msg.Role = fantasy.MessageRoleTool
 		text := strings.Join(parts, "\n")
 		if m.IsError {
 			text = "Tool error: " + text
 		}
-		msg.Content = []fantasy.MessagePart{fantasy.ToolResultPart{ToolCallID: m.ToolCallID,
-			Output: fantasy.ToolResultOutputContentText{Text: text}}}
-		return msg, nil
+		return openai.ToolMessage(text, m.ToolCallID), nil
+	case gi.Assistant:
+		return assistantMessage(m)
+	default:
+		return empty, fmt.Errorf("unsupported role %q", m.Role)
 	}
-	if m.Role != gi.User && m.Role != gi.Assistant {
-		return msg, fmt.Errorf("unsupported role %q", m.Role)
-	}
+}
+
+func assistantMessage(m gi.Message) (openai.ChatCompletionMessageParamUnion, error) {
+	var msg openai.ChatCompletionAssistantMessageParam
+	var text, reasoning []string
 	for _, b := range m.Content {
-		var part fantasy.MessagePart
-		switch {
-		case b.Type == "text":
-			part = fantasy.TextPart{Text: b.Text}
-		case m.Role == gi.Assistant && b.Type == "thinking":
-			if m.Provider != "deepseek" || b.Redacted {
-				continue
+		switch b.Type {
+		case "text":
+			text = append(text, b.Text)
+		case "thinking":
+			if m.Provider == "deepseek" && !b.Redacted {
+				reasoning = append(reasoning, b.Thinking)
 			}
-			part = fantasy.ReasoningPart{Text: b.Thinking}
-		case m.Role == gi.Assistant && b.Type == "toolCall":
+		case "toolCall":
 			input := string(b.Arguments)
 			if input == "" {
 				input = "{}"
 			} else if b.ArgumentsError != "" && b.Arguments[0] == '"' {
 				// Malformed wire arguments are persisted as a JSON string.
 				if err := json.Unmarshal(b.Arguments, &input); err != nil {
-					return msg, err
+					return openai.ChatCompletionMessageParamUnion{}, err
 				}
 			}
-			part = fantasy.ToolCallPart{ToolCallID: b.ID, ToolName: b.Name, Input: input}
-		case m.Role == gi.User && b.Type == "image":
-			switch b.MIMEType {
-			case "image/jpeg", "image/png", "image/gif", "image/webp":
-			default:
-				return msg, fmt.Errorf("unsupported image type %q", b.MIMEType)
-			}
-			data, err := base64.StdEncoding.DecodeString(b.Data)
-			if err != nil {
-				return msg, fmt.Errorf("invalid base64 image: %w", err)
-			}
-			part = fantasy.FilePart{MediaType: b.MIMEType, Data: data}
+			msg.ToolCalls = append(msg.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID: b.ID, Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{Name: b.Name, Arguments: input},
+				},
+			})
 		default:
-			return msg, fmt.Errorf("%s contains unsupported block %q", m.Role, b.Type)
+			return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("assistant message contains unsupported block %q", b.Type)
 		}
-		msg.Content = append(msg.Content, part)
 	}
-	return msg, nil
+	if len(text) == 0 && len(msg.ToolCalls) == 0 {
+		return openai.ChatCompletionMessageParamUnion{}, nil
+	}
+	if len(text) > 0 {
+		msg.Content.OfString = openai.String(strings.Join(text, "\n"))
+	}
+	if len(reasoning) > 0 {
+		msg.SetExtraFields(map[string]any{"reasoning_content": strings.Join(reasoning, "\n")})
+	}
+	return openai.ChatCompletionMessageParamUnion{OfAssistant: &msg}, nil
 }

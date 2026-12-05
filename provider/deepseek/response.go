@@ -3,57 +3,32 @@ package deepseek
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/openai"
-	sdk "github.com/charmbracelet/openai-go"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/ssestream"
 	"github.com/slhmy/gi"
 )
 
 type toolInput struct {
-	index    int
+	id, name string
+	block    int // -1 until all preceding wire indices have a block
 	raw      strings.Builder
-	complete bool
+	pending  []string
 }
 
 type response struct {
-	message                    gi.Message
-	update                     func(gi.Update)
-	text, thinking             int
-	textBuffer, thinkingBuffer strings.Builder
-	tools                      map[string]*toolInput
-	toolPositions              map[string]int64
-	waiting                    map[int64][]fantasy.StreamPart
-	nextTool                   int64
-}
-
-// Retain the wire finish reason (the SDK can infer one after a disconnect)
-// and the original DeepSeek usage, including cache hits and misses.
-func (s *response) observeChunk(c sdk.ChatCompletionChunk, state map[string]any, m fantasy.ProviderMetadata) (fantasy.Usage, fantasy.ProviderMetadata) {
-	if c.ID != "" {
-		s.message.ResponseID = c.ID
-	}
-	if c.Model != "" {
-		s.message.ResponseModel = c.Model
-	}
-	if raw := c.Usage.RawJSON(); raw != "" && raw != "null" {
-		s.message.Usage = json.RawMessage(raw)
-	}
-	for _, choice := range c.Choices {
-		for _, delta := range choice.Delta.ToolCalls {
-			if delta.ID != "" {
-				s.toolPositions[delta.ID] = delta.Index
-			}
-		}
-		if choice.FinishReason != "" {
-			s.message.RawStopReason = choice.FinishReason
-		}
-	}
-	return openai.DefaultStreamUsageFunc(c, state, m)
+	message gi.Message
+	update  func(gi.Update)
+	active  string // text or thinking
+	buffer  strings.Builder
+	tools   map[int64]*toolInput
+	toolIDs map[string]bool
+	opened  int64
 }
 
 func (s *response) emit(kind string, i int, delta string) {
@@ -64,145 +39,190 @@ func (s *response) emit(kind string, i int, delta string) {
 	}
 }
 
-func (s *response) appendBlock(b gi.Block) int {
-	i := len(s.message.Content)
-	s.message.Content = append(s.message.Content, b)
-	return i
-}
-
-func (s *response) consume(ctx context.Context, stream fantasy.StreamResponse) error {
+func (s *response) consume(ctx context.Context, stream *ssestream.Stream[openai.ChatCompletionChunk]) error {
 	s.emit("start", 0, "")
 	defer func() {
-		for _, t := range s.tools {
-			if !t.complete {
-				setArguments(&s.message.Content[t.index], t.raw.String())
-				s.message.Content[t.index].ArgumentsError = "incomplete tool call"
+		if s.message.StopReason != gi.ToolUse {
+			for i := range s.opened {
+				t := s.tools[i]
+				b := &s.message.Content[t.block]
+				setArguments(b, t.raw.String())
+				b.ArgumentsError = "incomplete tool call"
 			}
 		}
 	}()
-	for p := range stream {
+	for stream.Next() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		switch p.Type {
-		case fantasy.StreamPartTypeTextStart:
-			s.text = s.appendBlock(gi.Text(""))
-			s.textBuffer.Reset()
-			s.emit("text_start", s.text, "")
-		case fantasy.StreamPartTypeTextDelta:
-			s.textBuffer.WriteString(p.Delta)
-			s.message.Content[s.text].Text = s.textBuffer.String()
-			s.emit("text_delta", s.text, p.Delta)
-		case fantasy.StreamPartTypeTextEnd:
-			s.emit("text_end", s.text, "")
-		case fantasy.StreamPartTypeReasoningStart:
-			s.thinking = s.appendBlock(gi.Block{Type: "thinking"})
-			s.thinkingBuffer.Reset()
-			s.emit("thinking_start", s.thinking, "")
-		case fantasy.StreamPartTypeReasoningDelta:
-			s.thinkingBuffer.WriteString(p.Delta)
-			s.message.Content[s.thinking].Thinking = s.thinkingBuffer.String()
-			s.emit("thinking_delta", s.thinking, p.Delta)
-		case fantasy.StreamPartTypeReasoningEnd:
-			s.emit("thinking_end", s.thinking, "")
-		case fantasy.StreamPartTypeToolInputStart, fantasy.StreamPartTypeToolInputDelta:
-			if err := s.toolPart(p); err != nil {
+		c := stream.Current()
+		if c.ID != "" {
+			s.message.ResponseID = c.ID
+		}
+		if c.Model != "" {
+			s.message.ResponseModel = c.Model
+		}
+		if c.JSON.Usage.Valid() {
+			s.message.Usage = json.RawMessage(c.Usage.RawJSON())
+		}
+		for _, choice := range c.Choices {
+			if choice.Index != 0 {
+				return fmt.Errorf("deepseek: unexpected choice index %d", choice.Index)
+			}
+			if s.message.RawStopReason != "" {
+				return errors.New("deepseek: received another choice after finish_reason")
+			}
+			if err := s.applyDelta(choice.Delta); err != nil {
 				return err
 			}
-		case fantasy.StreamPartTypeToolCall:
-			if s.message.RawStopReason != "tool_calls" {
-				continue
+			if choice.FinishReason != "" {
+				s.message.RawStopReason = choice.FinishReason
+				s.endText()
 			}
-			t := s.tools[p.ID]
-			if t == nil {
-				return fmt.Errorf("deepseek: missing preceding tool call for %q", p.ID)
-			}
-			setArguments(&s.message.Content[t.index], t.raw.String())
-			t.complete = true
-			s.emit("toolcall_end", t.index, "")
-		case fantasy.StreamPartTypeError:
-			return fmt.Errorf("deepseek: %w", p.Error)
-		case fantasy.StreamPartTypeFinish:
-			return s.finish()
 		}
+	}
+	if err := stream.Err(); err != nil {
+		return streamError(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return io.ErrUnexpectedEOF
+	return s.finish()
 }
 
-// Parallel calls can arrive in a different order from their wire indices.
-// Hold later calls until earlier ones have started so the content index in
-// every update also identifies that block in the committed transcript.
-func (s *response) toolPart(p fantasy.StreamPart) error {
-	position, ok := s.toolPositions[p.ID]
-	if !ok || position < 0 {
-		return fmt.Errorf("deepseek: missing wire ID or index for tool call %q", p.ID)
+func (s *response) applyDelta(d openai.ChatCompletionChunkChoiceDelta) error {
+	// Extension fields have raw JSON but no SDK type to validate against.
+	if raw := d.JSON.ExtraFields["reasoning_content"].Raw(); raw != "" && raw != "null" {
+		var thinking string
+		if err := json.Unmarshal([]byte(raw), &thinking); err != nil {
+			return fmt.Errorf("deepseek: invalid reasoning_content: %w", err)
+		}
+		// An explicitly empty initial reasoning block must replay as "".
+		if thinking != "" || (len(s.message.Content) == 0 && d.Content == "" && len(d.ToolCalls) == 0) {
+			s.addText("thinking", thinking)
+		}
 	}
-	if position > s.nextTool {
-		s.waiting[position] = append(s.waiting[position], p)
-		return nil
+	if d.Content != "" {
+		s.addText("text", d.Content)
 	}
-	if err := s.applyToolPart(p); err != nil {
-		return err
+	if len(d.ToolCalls) != 0 {
+		s.endText()
 	}
-	if position == s.nextTool {
-		s.nextTool++
-		for len(s.waiting[s.nextTool]) > 0 {
-			for _, part := range s.waiting[s.nextTool] {
-				if err := s.applyToolPart(part); err != nil {
-					return err
-				}
-			}
-			delete(s.waiting, s.nextTool)
-			s.nextTool++
+	for _, delta := range d.ToolCalls {
+		if err := s.addTool(delta); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (s *response) applyToolPart(p fantasy.StreamPart) error {
-	t := s.tools[p.ID]
-	if p.Type == fantasy.StreamPartTypeToolInputStart {
-		if t != nil || p.ToolCallName == "" {
-			return fmt.Errorf("deepseek: invalid tool call ID or name in %q", p.ID)
-		}
-		i := s.appendBlock(gi.Block{Type: "toolCall", ID: p.ID, Name: p.ToolCallName})
-		s.tools[p.ID] = &toolInput{index: i}
-		s.emit("toolcall_start", i, "")
-		return nil
+func (s *response) addText(kind, delta string) {
+	if s.active != kind {
+		s.endText()
+		s.active = kind
+		s.buffer.Reset()
+		s.message.Content = append(s.message.Content, gi.Block{Type: kind})
+		s.emit(kind+"_start", len(s.message.Content)-1, "")
 	}
+	if delta == "" {
+		return
+	}
+	i := len(s.message.Content) - 1
+	s.buffer.WriteString(delta)
+	if kind == "thinking" {
+		s.message.Content[i].Thinking = s.buffer.String()
+	} else {
+		s.message.Content[i].Text = s.buffer.String()
+	}
+	s.emit(kind+"_delta", i, delta)
+}
+
+func (s *response) endText() {
+	if s.active != "" {
+		s.emit(s.active+"_end", len(s.message.Content)-1, "")
+		s.active = ""
+	}
+}
+
+func (s *response) addTool(d openai.ChatCompletionChunkChoiceDeltaToolCall) error {
+	if !d.JSON.Index.Valid() || d.Index < 0 || (d.Type != "" && d.Type != "function") {
+		return errors.New("deepseek: expected an indexed function call")
+	}
+	t := s.tools[d.Index]
 	if t == nil {
-		return fmt.Errorf("deepseek: delta for unopened tool call %q", p.ID)
+		t = &toolInput{block: -1}
+		s.tools[d.Index] = t
 	}
-	t.raw.WriteString(p.Delta)
-	s.emit("toolcall_delta", t.index, p.Delta)
+	if d.ID != "" && d.ID != t.id {
+		if t.id != "" {
+			return fmt.Errorf("deepseek: conflicting tool IDs at index %d", d.Index)
+		}
+		if s.toolIDs[d.ID] {
+			return fmt.Errorf("deepseek: duplicate tool call ID %q", d.ID)
+		}
+		s.toolIDs[d.ID] = true
+		t.id = d.ID
+	}
+	if d.Function.Name != "" {
+		t.name += d.Function.Name
+		if t.block >= 0 {
+			s.message.Content[t.block].Name = t.name
+		}
+	}
+	s.openReadyTools()
+	if fragment := d.Function.Arguments; fragment != "" {
+		t.raw.WriteString(fragment)
+		if t.block < 0 {
+			t.pending = append(t.pending, fragment)
+		} else {
+			s.emit("toolcall_delta", t.block, fragment)
+		}
+	}
 	return nil
+}
+
+// Delay out-of-order starts so ContentIndex identifies the same tool in
+// live updates and in the committed transcript.
+func (s *response) openReadyTools() {
+	for {
+		t := s.tools[s.opened]
+		if t == nil || t.id == "" || t.name == "" {
+			return
+		}
+		t.block = len(s.message.Content)
+		s.message.Content = append(s.message.Content, gi.Block{Type: "toolCall", ID: t.id, Name: t.name})
+		s.opened++
+		s.emit("toolcall_start", t.block, "")
+		for _, fragment := range t.pending {
+			s.emit("toolcall_delta", t.block, fragment)
+		}
+		t.pending = nil
+	}
 }
 
 func (s *response) finish() error {
-	if len(s.waiting) > 0 {
-		return fmt.Errorf("deepseek: missing tool call at index %d", s.nextTool)
+	if s.message.RawStopReason == "" {
+		return fmt.Errorf("deepseek: stream closed before finish_reason: %w", io.ErrUnexpectedEOF)
+	}
+	if s.opened != int64(len(s.tools)) {
+		return fmt.Errorf("deepseek: missing tool index, ID or name at index %d", s.opened)
 	}
 	switch s.message.RawStopReason {
-	case "":
-		return fmt.Errorf("deepseek: stream closed before finish_reason: %w", io.ErrUnexpectedEOF)
 	case "stop":
 		if len(s.tools) != 0 {
-			return fmt.Errorf("deepseek: received tool calls with finish_reason stop")
+			return errors.New("deepseek: received tool calls with finish_reason stop")
 		}
 		s.message.StopReason = gi.Stop
 	case "length":
 		s.message.StopReason = gi.Length
 	case "tool_calls":
-		if len(s.tools) == 0 {
-			return fmt.Errorf("deepseek: finish_reason tool_calls without a tool call")
+		if s.opened == 0 {
+			return errors.New("deepseek: finish_reason tool_calls without a tool call")
 		}
-		for id, t := range s.tools {
-			if !t.complete {
-				return fmt.Errorf("deepseek: incomplete tool call %q", id)
-			}
+		for i := range s.opened {
+			t := s.tools[i]
+			setArguments(&s.message.Content[t.block], t.raw.String())
+			s.emit("toolcall_end", t.block, "")
 		}
 		s.message.StopReason = gi.ToolUse
 	default:

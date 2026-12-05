@@ -1,6 +1,6 @@
 # Gi model providers
 
-The `github.com/slhmy/gi/provider` module supplies model adapters for Gi. It requires Go 1.27.4 or later. Applications that import only the core module can use Go 1.22.
+The `github.com/slhmy/gi/provider` module supplies model adapters for Gi. It requires Go 1.26 or later. Applications that import only the core module can use Go 1.22.
 
 ## DeepSeek
 
@@ -8,7 +8,7 @@ The `github.com/slhmy/gi/provider` module supplies model adapters for Gi. It req
 go get github.com/slhmy/gi/provider/deepseek
 ```
 
-Set `DEEPSEEK_API_KEY` in your environment. The zero-value client uses DeepSeek's public Chat Completions endpoint and the `deepseek-flash` model.
+Set `DEEPSEEK_API_KEY` in your environment. The zero-value client uses the official OpenAI Go SDK to call DeepSeek's public Chat Completions endpoint with the `deepseek-flash` model.
 
 ```go
 cfg := gi.Config{
@@ -34,7 +34,7 @@ go run ./examples/deepseek
 | Credentials | A key returned by `gi.Hooks.GetAPIKey` takes precedence over `deepseek.Client.APIKey`, followed by `DEEPSEEK_API_KEY`. The hook runs on each turn. |
 | Thinking | Leave `gi.Config.ThinkingLevel` empty for the service default. Use `off` to disable thinking, or select `low`, `high`, or `max`. DeepSeek effort aliases are also accepted. |
 | Output limit | Set `gi.Config.Options` to JSON such as `{"max_tokens":1024}` to limit a completion. |
-| Network | Set `deepseek.Client.HTTPClient` to use your application's transport. Set `BaseURL` when routing through a trusted DeepSeek gateway. |
+| Network | Use an HTTPS `BaseURL` for a trusted DeepSeek gateway and `HTTPClient` to supply your application's transport. For local development the SDK also accepts HTTP on loopback and connects directly using its own transport. |
 
 The adapter streams text, thinking, and tool argument fragments through Gi updates. It saves DeepSeek thinking blocks in the transcript and replays them during tool use. User messages can include inline images for vision-capable models. Tool results currently accept text blocks. [Thinking and tool calls](https://api-docs.deepseek.com/guides/thinking_mode/) · [Image inputs](https://api-docs.deepseek.com/guides/vision/)
 
